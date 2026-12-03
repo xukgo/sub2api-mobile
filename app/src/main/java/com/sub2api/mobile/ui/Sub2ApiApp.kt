@@ -1,5 +1,6 @@
 package com.sub2api.mobile.ui
 
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -57,6 +58,7 @@ import com.sub2api.mobile.ui.screens.SubscriptionsScreen
 import com.sub2api.mobile.ui.screens.TwoFactorScreen
 import com.sub2api.mobile.ui.screens.UsageScreen
 import com.sub2api.mobile.ui.screens.AdminUsageScreen
+import com.sub2api.mobile.ui.screens.AdminUsersScreen
 
 internal enum class MainTab(val label: String, val title: String, val icon: AppIcon) {
     DASHBOARD("首页", "概览", Icons.Outlined.Dashboard),
@@ -64,6 +66,7 @@ internal enum class MainTab(val label: String, val title: String, val icon: AppI
     KEYS("密钥", "API Keys", Icons.Outlined.Key),
     USAGE("用量", "我的用量记录", Icons.Outlined.BarChart),
     ALL_USAGE("所有用量", "所有用量", Icons.Outlined.BarChart),
+    ADMIN_USERS("用户管理", "用户管理", Icons.Outlined.AccountCircle),
     SUBSCRIPTIONS("订阅", "订阅与兑换", Icons.Outlined.CreditCard),
     CHANNEL_STATUS("渠道状态", "渠道状态", Icons.Outlined.NetworkCheck),
     PROFILE("我的", "账户", Icons.Outlined.AccountCircle),
@@ -153,34 +156,45 @@ private fun MainShell(state: AppUiState, viewModel: MainViewModel, onOpenUrl: (S
     var selected by rememberSaveable { mutableStateOf(MainTab.DASHBOARD) }
     val isAdmin = state.user?.role == "admin"
     val tabs = mainTabsForRole(state.user?.role)
-    val isProfileChild = selected == MainTab.CHANNEL_STATUS || (isAdmin && selected in setOf(MainTab.SUBSCRIPTIONS, MainTab.KEYS))
+    val adminUserDetail = state.adminUsers.detail.takeIf { selected == MainTab.ADMIN_USERS && isAdmin }
+    val isProfileChild = selected == MainTab.CHANNEL_STATUS ||
+        (isAdmin && selected in setOf(MainTab.SUBSCRIPTIONS, MainTab.KEYS, MainTab.ADMIN_USERS))
     LaunchedEffect(isAdmin) {
-        if (selected in setOf(MainTab.ACCOUNTS, MainTab.ALL_USAGE) && !isAdmin) selected = MainTab.DASHBOARD
+        if (selected in setOf(MainTab.ACCOUNTS, MainTab.ALL_USAGE, MainTab.ADMIN_USERS) && !isAdmin) {
+            selected = MainTab.DASHBOARD
+        }
     }
+    fun backFromProfileChild() {
+        if (adminUserDetail != null) viewModel.closeAdminUser() else selected = MainTab.PROFILE
+    }
+    BackHandler(enabled = selected == MainTab.ADMIN_USERS && isAdmin) { backFromProfileChild() }
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
                 title = {
                     Column {
-                        Text(selected.title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
+                        Text(if (adminUserDetail != null) "用户详情" else selected.title,
+                            style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold)
                         Text(state.activeServerName, style = MaterialTheme.typography.labelSmall)
                     }
                 },
                 navigationIcon = {
                     if (isProfileChild) {
                             IconButton(
-                                onClick = { selected = MainTab.PROFILE },
+                                onClick = ::backFromProfileChild,
                                 modifier = Modifier.size(40.dp).background(MaterialTheme.colorScheme.surfaceVariant, CircleShape),
                             ) {
-                                Icon(Icons.AutoMirrored.Outlined.ArrowBack, "返回账户", modifier = Modifier.size(20.dp))
+                                Icon(Icons.AutoMirrored.Outlined.ArrowBack,
+                                    if (adminUserDetail != null) "返回用户列表" else "返回账户",
+                                    modifier = Modifier.size(20.dp))
                         }
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.surface),
                 actions = {
                     when (selected) {
-                        MainTab.PROFILE, MainTab.ALL_USAGE -> Unit
+                        MainTab.PROFILE, MainTab.ALL_USAGE, MainTab.ADMIN_USERS -> Unit
                         MainTab.USAGE -> {
                             IconButton(onClick = { viewModel.loadUsage() }, enabled = !state.personalUsage.loading) {
                                 Icon(Icons.Outlined.Refresh, "刷新个人用量")
@@ -217,7 +231,10 @@ private fun MainShell(state: AppUiState, viewModel: MainViewModel, onOpenUrl: (S
                     tabs.forEach { tab ->
                         NavigationBarItem(
                             selected = selected == tab || (tab == MainTab.PROFILE && isProfileChild),
-                            onClick = { selected = tab },
+                            onClick = {
+                                if (selected == MainTab.ADMIN_USERS) viewModel.closeAdminUser()
+                                selected = tab
+                            },
                             icon = { Icon(tab.icon, tab.label, modifier = Modifier.size(21.dp)) },
                             label = { Text(tab.label, style = MaterialTheme.typography.labelSmall) },
                             colors = NavigationBarItemDefaults.colors(
@@ -267,6 +284,9 @@ private fun MainShell(state: AppUiState, viewModel: MainViewModel, onOpenUrl: (S
                     onLoad = { period, page, filters -> viewModel.loadUsage(true, period, page, filters) },
                     onRanking = { period, metric -> viewModel.loadRanking(period, metric) },
                     onCancelRanking = viewModel::cancelRanking)
+                MainTab.ADMIN_USERS -> if (isAdmin) {
+                    AdminUsersScreen(state.adminUsers, viewModel)
+                }
                 MainTab.SUBSCRIPTIONS -> SubscriptionsScreen(state, viewModel::redeem)
                 MainTab.CHANNEL_STATUS -> ChannelStatusScreen(
                     state = state,
@@ -280,6 +300,7 @@ private fun MainShell(state: AppUiState, viewModel: MainViewModel, onOpenUrl: (S
                     onChangeServer = viewModel::changeServer,
                     onOpenUrl = onOpenUrl,
                     onOpenKeys = if (isAdmin) ({ selected = MainTab.KEYS }) else null,
+                    onOpenAdminUsers = if (isAdmin) ({ selected = MainTab.ADMIN_USERS }) else null,
                     onOpenSubscriptions = if (isAdmin) ({ selected = MainTab.SUBSCRIPTIONS }) else null,
                     onOpenChannelStatus = { selected = MainTab.CHANNEL_STATUS },
                     onCheckForUpdate = viewModel::checkForUpdate,

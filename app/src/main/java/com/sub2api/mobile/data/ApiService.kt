@@ -2,11 +2,13 @@ package com.sub2api.mobile.data
 
 import com.google.gson.JsonElement
 import okhttp3.ResponseBody
+import okhttp3.RequestBody
 import retrofit2.Response
 import retrofit2.http.Streaming
 import retrofit2.http.Body
 import retrofit2.http.DELETE
 import retrofit2.http.GET
+import retrofit2.http.Header
 import retrofit2.http.POST
 import retrofit2.http.PUT
 import retrofit2.http.Path
@@ -129,6 +131,31 @@ interface ApiService {
 
     @PUT("user")
     suspend fun updateProfile(@Body request: UpdateProfileRequest): Response<ApiEnvelope<User>>
+
+    @GET("admin/users")
+    suspend fun adminUsers(
+        @Query("page") page: Int,
+        @Query("search") search: String?,
+        @Query("page_size") pageSize: Int = 20,
+        @Query("include_subscriptions") includeSubscriptions: Boolean = false,
+    ): Response<ApiEnvelope<Paginated<AdminUser>>>
+
+    @GET("admin/users/{id}")
+    suspend fun adminUser(@Path("id") id: Long): Response<ApiEnvelope<AdminUser>>
+
+    @GET("admin/users/{id}/balance-history")
+    suspend fun adminUserBalanceHistory(
+        @Path("id") id: Long,
+        @Query("page") page: Int,
+        @Query("page_size") pageSize: Int = 20,
+    ): Response<ApiEnvelope<Paginated<AdminBalanceRecord>>>
+
+    @POST("admin/users/{id}/balance")
+    suspend fun updateAdminUserBalance(
+        @Path("id") id: Long,
+        @Header("Idempotency-Key") idempotencyKey: String,
+        @Body request: RequestBody,
+    ): Response<ApiEnvelope<AdminUser>>
 
     @GET("admin/accounts")
     suspend fun aiAccounts(

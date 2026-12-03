@@ -57,6 +57,7 @@ fun ProfileScreen(
     onOpenChannelStatus: () -> Unit,
     onCheckForUpdate: () -> Unit,
     onOpenKeys: (() -> Unit)? = null,
+    onOpenAdminUsers: (() -> Unit)? = null,
 ) {
     val user = state.user ?: return
     var showEdit by rememberSaveable { mutableStateOf(false) }
@@ -104,6 +105,7 @@ fun ProfileScreen(
         item {
             Surface(modifier = Modifier.fillMaxWidth(), shape = AppCardShape, color = MaterialTheme.colorScheme.surface, border = appCardBorder()) {
                 Column {
+                    onOpenAdminUsers?.let { ActionRow(Icons.Outlined.AccountCircle, "用户管理", onClick = it) }
                     ActionRow(Icons.Outlined.NetworkCheck, "渠道状态", onClick = onOpenChannelStatus)
                     onOpenKeys?.let { ActionRow(Icons.Outlined.Key, "API 密钥", onClick = it) }
                     onOpenSubscriptions?.let { ActionRow(Icons.Outlined.CreditCard, "订阅与兑换", onClick = it) }

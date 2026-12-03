@@ -72,7 +72,8 @@ fun UsageScreen(
     onPageChange: (Int) -> Unit = {},
 ) {
     LaunchedEffect(state.user?.id, state.user?.role) { onRefresh() }
-    UsageRecords(state.personalUsage, false, onPeriodChange, onRefresh, onPageChange)
+    UsageRecords(state.personalUsage, false, onPeriodChange, onRefresh, onPageChange,
+        showAccount = state.user?.role == "admin")
 }
 
 @Composable
@@ -108,6 +109,7 @@ private fun UsageRecords(
     onRefresh: () -> Unit,
     onPage: (Int) -> Unit,
     onFilter: (UsageFilters) -> Unit = {},
+    showAccount: Boolean = admin,
 ) {
     var showPerformance by rememberSaveable { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -150,7 +152,7 @@ private fun UsageRecords(
         }
         item { SectionHeader(if (admin) "全站请求记录" else "我的请求记录", "共 ${state.total} 条 · 每页 50 条") }
         if (state.logs.isEmpty() && !state.loading && state.error == null) item { EmptyState("当前范围没有使用记录") }
-        items(state.logs, key = { it.id }) { log -> UsageLogCard(log, admin) }
+        items(state.logs, key = { it.id }) { log -> UsageLogCard(log, admin, showAccount) }
         item {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = { onPage(state.page - 1) }, enabled = !state.loading && state.page > 1) { Text("上一页") }
@@ -190,7 +192,7 @@ private fun UsageFilterForm(filters: UsageFilters, onApply: (UsageFilters) -> Un
 }
 
 @Composable
-internal fun UsageLogCard(log: UsageLog, admin: Boolean = false) {
+internal fun UsageLogCard(log: UsageLog, admin: Boolean = false, showAccount: Boolean = admin) {
     Card(shape = AppCardShape, border = appCardBorder(), colors = CardDefaults.cardColors(
         containerColor = firstTokenCardColor(log.firstTokenMs, MaterialTheme.colorScheme.surface),
         contentColor = MaterialTheme.colorScheme.onSurface,
@@ -202,7 +204,13 @@ internal fun UsageLogCard(log: UsageLog, admin: Boolean = false) {
             }
             (log.upstreamResponseModel ?: log.upstreamModel)?.takeIf { it != log.model }?.let { Text("实际模型：$it", style = MaterialTheme.typography.bodySmall) }
             if (admin) Text("用户：${log.user?.email?.takeIf { it.isNotBlank() } ?: log.user?.username?.takeIf { it.isNotBlank() } ?: "#${log.userId}"}")
-            Text("账号：${log.accountLabel}", style = MaterialTheme.typography.bodySmall)
+            if (showAccount) {
+                Text("账号：${log.accountLabel}", style = MaterialTheme.typography.bodySmall)
+            } else {
+                log.group?.name?.takeIf { it.isNotBlank() }?.let { groupName ->
+                    Text("分组：$groupName", style = MaterialTheme.typography.bodySmall)
+                }
+            }
             if ((log.channelId ?: 0) > 0) Text(log.channelLabel, style = MaterialTheme.typography.bodySmall)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TimingMetric("首字", elapsedLabel(log.firstTokenMs?.toDouble()))

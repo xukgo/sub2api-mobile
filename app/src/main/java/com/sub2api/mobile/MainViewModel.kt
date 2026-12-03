@@ -4,6 +4,13 @@ import android.app.Application
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.sub2api.mobile.data.AdminBalanceOperation
+import com.sub2api.mobile.data.AdminBalanceRequest
+import com.sub2api.mobile.data.AdminBalanceReviewStore
+import com.sub2api.mobile.data.PendingAdminBalanceChange
+import com.sub2api.mobile.data.isAdminBalanceAmount
+import com.sub2api.mobile.data.resultingBalance
+import com.sub2api.mobile.data.resultingBalanceError
 import com.sub2api.mobile.data.ApiException
 import com.sub2api.mobile.data.ApiKey
 import com.sub2api.mobile.data.AiAccount
@@ -20,6 +27,7 @@ import com.sub2api.mobile.data.PublicSettings
 import com.sub2api.mobile.data.RedeemHistory
 import com.sub2api.mobile.data.ServerUrl
 import com.sub2api.mobile.data.ServerSummary
+import com.sub2api.mobile.data.SessionState
 import com.sub2api.mobile.data.AccountModel
 import com.sub2api.mobile.data.UsageFilters
 import com.sub2api.mobile.data.UsageRanking
@@ -51,6 +59,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import java.io.File
+import java.math.BigDecimal
+import java.time.OffsetDateTime
+import java.util.UUID
 
 enum class AppPhase { CHECKING, SERVER, LOGIN, TWO_FACTOR, MAIN }
 
@@ -100,6 +111,7 @@ data class AppUiState(
     val keyGroupError: String? = null,
     val personalUsage: UsageViewState = UsageViewState(),
     val adminUsage: UsageViewState = UsageViewState(),
+    val adminUsers: AdminUsersViewState = AdminUsersViewState(),
     val ranking: UsageRanking? = null,
     val rankingPeriod: String = "today",
     val rankingMetric: String = "total_tokens",
@@ -141,6 +153,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var personalUsageJob: Job? = null
     private var adminUsageJob: Job? = null
     private var rankingJob: Job? = null
+    private var adminUsersJob: Job? = null
+    private var adminUserDetailJob: Job? = null
+    private var adminBalanceHistoryJob: Job? = null
     private val accountModelJobs = mutableMapOf<Long, Job>()
     private var sessionJob = SupervisorJob(viewModelScope.coroutineContext[Job])
     private var sessionScope = CoroutineScope(viewModelScope.coroutineContext + sessionJob)
@@ -626,6 +641,217 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun cancelRanking() {
         rankingJob?.cancel()
         _uiState.update { it.copy(rankingLoading = false) }
+    }
+
+    fun loadAdminUsers(search: String, page: Int = 1) {
+        if (!isActiveAdminSession()) return
+        restoreAdminBalanceReview()
+        val query = search.trim()
+        adminUsersJob?.cancel()
+        updateAdminUsers { state ->
+            state.copy(
+                search = query, page = page, loading = true, error = null,
+                users = state.users.takeIf { state.search == query && state.page == page },
+            )
+        }
+        adminUsersJob = launchSession {
+            val result = runSessionCatching { repository.adminUsers(query, page) }
+            if (!isActiveAdminSession(repository.session)) return@launchSession
+            result.onSuccess { users ->
+                updateAdminUsers { it.copy(users = users, page = users.page, loading = false) }
+            }.onFailure { error ->
+                updateAdminUsers { it.copy(loading = false, error = error.userMessage()) }
+            }
+        }
+    }
+
+    fun openAdminUser(id: Long) {
+        if (!isActiveAdminSession() || id <= 0) return
+        updateAdminUsers { state ->
+            state.copy(detail = state.detail?.takeIf { it.userId == id } ?: AdminUserDetailState(id))
+        }
+        loadAdminUser(id)
+        loadAdminBalanceHistory(id, page = 1)
+    }
+
+    fun closeAdminUser() {
+        adminUserDetailJob?.cancel()
+        adminBalanceHistoryJob?.cancel()
+        updateAdminUsers { it.copy(detail = null) }
+    }
+
+    private fun loadAdminUser(id: Long) {
+        adminUserDetailJob?.cancel()
+        updateAdminUserDetail(id) { it.copy(loading = true, error = null) }
+        adminUserDetailJob = launchSession {
+            val result = runSessionCatching { repository.adminUser(id) }
+            if (!isActiveAdminSession(repository.session)) return@launchSession
+            result.onSuccess { user ->
+                updateAdminUserDetail(id) { it.copy(user = user, loading = false) }
+            }.onFailure { error ->
+                updateAdminUserDetail(id) { it.copy(loading = false, error = error.userMessage()) }
+            }
+        }
+    }
+
+    fun loadAdminBalanceHistory(id: Long, page: Int) {
+        if (!isActiveAdminSession() || _uiState.value.adminUsers.detail?.userId != id) return
+        adminBalanceHistoryJob?.cancel()
+        updateAdminUserDetail(id) { detail ->
+            detail.copy(
+                history = detail.history.takeIf { detail.historyPage == page },
+                historyPage = page, historyLoading = true, historyError = null,
+            )
+        }
+        adminBalanceHistoryJob = launchSession {
+            val result = runSessionCatching { repository.adminUserBalanceHistory(id, page) }
+            if (!isActiveAdminSession(repository.session)) return@launchSession
+            result.onSuccess { history ->
+                updateAdminUserDetail(id) {
+                    it.copy(history = history, historyPage = history.page, historyLoading = false)
+                }
+            }.onFailure { error ->
+                updateAdminUserDetail(id) { it.copy(historyLoading = false, historyError = error.userMessage()) }
+            }
+        }
+    }
+
+    fun changeAdminUserBalance(id: Long, operation: AdminBalanceOperation, amount: BigDecimal, notes: String) {
+        if (!isActiveAdminSession()) return
+        val state = _uiState.value.adminUsers
+        val detail = state.detail?.takeIf { !it.loading && it.error == null } ?: return
+        val user = detail.user?.takeIf { it.id == id } ?: return
+        val balance = user.balance ?: return
+        val store = adminBalanceReviewStore() ?: return
+        if (!state.balanceReviewLoaded || state.balanceSaving || state.pendingBalanceChange != null ||
+            !isAdminBalanceAmount(amount)
+        ) return
+        val balanceError = operation.resultingBalanceError(operation.resultingBalance(balance, amount))
+        if (balanceError != null) {
+            updateAdminUsers { it.copy(balanceError = balanceError) }
+            return
+        }
+        val change = PendingAdminBalanceChange(id, operation, amount, OffsetDateTime.now().toString())
+        runCatching { store.save(change) }.onFailure { error ->
+            updateAdminUsers {
+                it.copy(balanceReviewLoaded = false, balanceError = "无法保存待核对的余额操作：${error.userMessage()}")
+            }
+            return
+        }
+        submitAdminBalanceChange(store, change, notes.trim())
+    }
+
+    private fun restoreAdminBalanceReview() {
+        if (_uiState.value.adminUsers.balanceSaving || _uiState.value.adminUsers.balanceReviewLoaded) return
+        val store = adminBalanceReviewStore() ?: return
+        runCatching { store.read() }.onSuccess { pending ->
+            updateAdminUsers {
+                it.copy(
+                    balanceReviewLoaded = true,
+                    pendingBalanceChange = pending,
+                    balanceError = pending?.let { "请核对上次操作的余额和流水，再继续调整余额。" },
+                )
+            }
+        }.onFailure { error ->
+            updateAdminUsers { it.copy(balanceError = "无法读取待核对的余额操作：${error.userMessage()}") }
+        }
+    }
+
+    private fun adminBalanceReviewStore(): AdminBalanceReviewStore? {
+        if (!isActiveAdminSession()) return null
+        val adminId = _uiState.value.user?.id?.takeIf { it > 0 } ?: return null
+        return AdminBalanceReviewStore(app.noBackupFilesDir, observedSession.serverUrl, adminId)
+    }
+
+    fun dismissAdminBalanceError() {
+        val state = _uiState.value.adminUsers
+        if (state.balanceSaving) return
+        if (state.pendingBalanceChange != null) {
+            val store = adminBalanceReviewStore() ?: return
+            runCatching { store.clear() }.onFailure {
+                updateAdminUsers { it.copy(balanceError = "无法清除待核对的余额操作，请重试。") }
+                return
+            }
+        }
+        updateAdminUsers { it.copy(pendingBalanceChange = null, balanceError = null) }
+        state.detail?.userId?.let(::openAdminUser)
+    }
+
+    private fun submitAdminBalanceChange(
+        store: AdminBalanceReviewStore,
+        change: PendingAdminBalanceChange,
+        notes: String,
+    ) {
+        val idempotencyKey = UUID.randomUUID().toString()
+        val request = AdminBalanceRequest(change.amount, change.operation.apiValue, notes)
+        updateAdminUsers { it.copy(pendingBalanceChange = change, balanceSaving = true, balanceError = null) }
+        launchSession {
+            val result = runSessionCatching {
+                repository.updateAdminUserBalance(change.userId, idempotencyKey, request)
+            }
+            if (!isActiveAdminSession(repository.session)) return@launchSession
+            result.onSuccess { user ->
+                val cleared = runCatching { store.clear() }.isSuccess
+                _uiState.update { state ->
+                    val admin = state.adminUsers
+                    val detail = admin.detail
+                    val balance = user.balance
+                    state.copy(
+                        user = state.user?.let {
+                            if (it.id == user.id && balance != null) it.copy(balance = balance.toDouble()) else it
+                        },
+                        message = if (change.operation == AdminBalanceOperation.ADD) "充值成功" else "余额已扣减",
+                        adminUsers = admin.copy(
+                            users = admin.users?.let { page ->
+                                page.copy(items = page.items.map {
+                                    if (it.id == user.id && balance != null) it.copy(balance = balance) else it
+                                })
+                            },
+                            detail = if (detail?.userId == user.id && balance != null) {
+                                detail.copy(user = detail.user?.copy(balance = balance))
+                            } else detail,
+                            pendingBalanceChange = change.takeUnless { cleared },
+                            balanceSaving = false,
+                            balanceError = if (cleared) null else "余额变更已确认，但本地待核对记录未能清除。",
+                        ),
+                    )
+                }
+                refreshAfterAdminBalanceChange(user.id)
+            }.onFailure { error ->
+                val status = (error as? ApiException)?.status
+                val rejected = status in setOf(400, 401, 403, 422)
+                val cleared = rejected && runCatching { store.clear() }.isSuccess
+                val message = error.userMessage()
+                updateAdminUsers {
+                    it.copy(
+                        balanceSaving = false,
+                        pendingBalanceChange = change.takeUnless { cleared },
+                        balanceError = if (cleared) message else "请核对该用户的余额与流水后再继续。\n$message",
+                    )
+                }
+                if (!cleared) refreshAfterAdminBalanceChange(change.userId)
+            }
+        }
+    }
+
+    private fun refreshAfterAdminBalanceChange(userId: Long) {
+        val current = _uiState.value.adminUsers
+        loadAdminUsers(current.search, current.page)
+        if (current.detail?.userId == userId) openAdminUser(userId)
+    }
+
+    private fun isActiveAdminSession(session: SessionState = observedSession): Boolean =
+        _uiState.value.user?.role == "admin" && sessionStore.isActive(session)
+
+    private fun updateAdminUsers(transform: (AdminUsersViewState) -> AdminUsersViewState) {
+        _uiState.update { it.copy(adminUsers = transform(it.adminUsers)) }
+    }
+
+    private fun updateAdminUserDetail(id: Long, transform: (AdminUserDetailState) -> AdminUserDetailState) {
+        updateAdminUsers { state ->
+            val detail = state.detail?.takeIf { it.userId == id } ?: return@updateAdminUsers state
+            state.copy(detail = transform(detail))
+        }
     }
 
     fun redeem(code: String, onDone: () -> Unit) = launchSession {

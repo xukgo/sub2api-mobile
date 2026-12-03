@@ -8,6 +8,10 @@ import com.google.gson.JsonObject
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.RequestBody
+import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 import retrofit2.Response
 import java.util.TimeZone
 
@@ -107,6 +111,30 @@ class ApiRepository(
     suspend fun redeemHistory(): List<RedeemHistory> = unwrap(service.redeemHistory())
     suspend fun updateUsername(username: String): User =
         unwrap(service.updateProfile(UpdateProfileRequest(username = username.trim())))
+
+    suspend fun adminUsers(search: String, page: Int): Paginated<AdminUser> =
+        unwrap(service.adminUsers(page, search.takeIf { it.isNotBlank() }))
+
+    suspend fun adminUser(id: Long): AdminUser = unwrap(service.adminUser(id)).also { user ->
+        if (user.id != id) throw ApiException("服务器返回的用户与请求不一致")
+    }
+
+    suspend fun adminUserBalanceHistory(id: Long, page: Int): Paginated<AdminBalanceRecord> =
+        unwrap(service.adminUserBalanceHistory(id, page))
+
+    suspend fun updateAdminUserBalance(id: Long, idempotencyKey: String, request: AdminBalanceRequest): AdminUser {
+        val json = gson.toJson(request).toRequestBody("application/json".toMediaType())
+        // The server can change the balance before its idempotency result is saved.
+        val body = object : RequestBody() {
+            override fun contentType() = json.contentType()
+            override fun contentLength() = json.contentLength()
+            override fun isOneShot() = true
+            override fun writeTo(sink: BufferedSink) = json.writeTo(sink)
+        }
+        return unwrap(service.updateAdminUserBalance(id, idempotencyKey, body)).also { user ->
+            if (user.id != id) throw ApiException("服务器返回的用户与请求不一致")
+        }
+    }
 
     suspend fun aiAccounts(
         platform: String? = null,

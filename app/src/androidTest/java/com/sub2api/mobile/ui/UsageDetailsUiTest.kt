@@ -19,7 +19,7 @@ class UsageDetailsUiTest {
     private val log = UsageLog(id = 1, userId = 2, user = User(email = "requester@example.com"),
         account = UsageAccountSummary(3, "Cloud channel"), channelId = 4, model = "custom-model",
         firstTokenMs = 500, durationMs = 2000, outputTokens = 100, createdAt = "2026-11-06T12:00:00Z",
-        apiKey = ApiKey(name = "Hidden key"), group = Group(name = "Hidden group"))
+        apiKey = ApiKey(name = "Hidden key"), group = Group(name = "Production group"))
 
     @Test
     fun adminRecordDisplaysIdentityFirstTokenDurationAndThroughput() {
@@ -27,6 +27,7 @@ class UsageDetailsUiTest {
         compose.onNodeWithText("用户：requester@example.com").assertIsDisplayed()
         compose.onNodeWithText("账号：Cloud channel").assertIsDisplayed()
         compose.onNodeWithText("渠道 #4").assertIsDisplayed()
+        compose.onNodeWithText("分组：", substring = true).assertDoesNotExist()
         compose.onNodeWithText("custom-model").assertIsDisplayed()
         compose.onNodeWithText("0.50 s").assertIsDisplayed()
         compose.onNodeWithText("2.00 s").assertIsDisplayed()
@@ -35,9 +36,12 @@ class UsageDetailsUiTest {
     }
 
     @Test
-    fun personalRecordDoesNotRenderAdminUserIdentity() {
-        compose.setContent { Sub2ApiTheme { UsageLogCard(log.copy(channelId = null), admin = false) } }
+    fun consumerRecordShowsRequestGroupAndHidesUpstreamAccount() {
+        val consumerLog = log.copy(account = null, accountId = 45, channelId = null)
+        compose.setContent { Sub2ApiTheme { UsageLogCard(consumerLog) } }
         compose.onNodeWithText("用户：requester@example.com").assertDoesNotExist()
+        compose.onNodeWithText("分组：Production group").assertIsDisplayed()
+        compose.onNodeWithText("账号", substring = true).assertDoesNotExist()
         compose.onNodeWithText("TPS").assertIsDisplayed()
         compose.onNodeWithText("后端未提供", substring = true).assertDoesNotExist()
         compose.onNodeWithText("渠道", substring = true).assertDoesNotExist()
@@ -46,9 +50,7 @@ class UsageDetailsUiTest {
 
     private fun assertCompactDetails() {
         compose.onNodeWithText("密钥：", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("分组：", substring = true).assertDoesNotExist()
         compose.onNodeWithText("Hidden key", substring = true).assertDoesNotExist()
-        compose.onNodeWithText("Hidden group", substring = true).assertDoesNotExist()
         val model = compose.onNodeWithText("custom-model").fetchSemanticsNode().boundsInRoot
         val time = compose.onNodeWithText("2026-11-06 12:00").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
         assertTrue("Model and timestamp should occupy the same row", model.top < time.bottom && time.top < model.bottom)
